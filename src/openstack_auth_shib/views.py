@@ -52,7 +52,6 @@ from .models import Expiration
 from .models import PRJ_COURSE
 from .forms import RegistrForm
 from .idpmanager import Federated_Account
-from .idpmanager import checkFederationSetup
 from .utils import get_course_info
 
 LOG = logging.getLogger(__name__)
@@ -78,8 +77,6 @@ def login(request):
         request.COOKIES['recent_project'] = default_admin_prjid
 
     result = basic_login(request)
-    if request.user.is_authenticated and request.user.is_superuser:
-        checkFederationSetup(request)
     return result
 
 @sensitive_post_parameters()

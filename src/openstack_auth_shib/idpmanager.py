@@ -26,10 +26,6 @@ LOG = logging.getLogger(__name__)
 
 class Federated_Account:
 
-    entity_table = getattr(settings, 'WEBSSO_IDP_ENTITIES', {})
-    mapping_table = getattr(settings, 'WEBSSO_IDP_MAPPING', {})
-    rule_table = getattr(settings, 'WEBSSO_IDP_RULES', {})
-
     idp_equiv = getattr(settings, 'IDP_EQUIV', {
         'studenti.unipd.it' : 'unipd.it'
     })
@@ -39,22 +35,38 @@ class Federated_Account:
         self.root_url = request.META['SCRIPT_NAME']
         self.username = None
         self.idpid = None
-        self.provider = None
+        self.provider = 'Unknown'
+        self.email = None
+        self.givenname = None
+        self.sn = None
+
+        for idp_item in ['Shib-Identity-Provider', 'OIDC-iss', 'OIDC_CLAIM_iss']:
+            if idp_item in request.META:
+                self.idpid = request.META[idp_item]
+                break
+
+        for prov_item in ['OIDC-organisation_name', 'OIDC_CLAIM_organisation_name']:
+            if prov_item in request.META:
+                self.provider = request.META[idp_item]
+                break
+
+        for usr_item in ['OIDC-preferred_username', 'OIDC_CLAIM_preferred_username']:
+            if usr_item in request.META:
+                self.username = request.META[usr_item]
+                break
 
         if 'Shib-Identity-Provider' in request.META:
-
-            self.idpid = request.META['Shib-Identity-Provider']
-
             self.username = request.META['REMOTE_USER']
             idx = request.META['REMOTE_USER'].find('@')
             tmp_prov = request.META['REMOTE_USER'][idx+1:] if idx > 0 else 'Unknown'
             self.provider = Federated_Account.idp_equiv.get(tmp_prov, tmp_prov)
 
-        elif 'OIDC-iss' in request.META:
-            self.idpid = request.META['OIDC-iss']
-            self.provider = request.META.get('OIDC-organisation_name', 'Unknown')
+        # TODO get rid of it
+        if self.idpid and getattr(settings, 'ENABLE_RULES', False) and not self.username:
+            entity_table = getattr(settings, 'WEBSSO_IDP_ENTITIES', {})
+            mapping_table = getattr(settings, 'WEBSSO_IDP_MAPPING', {})
+            rule_table = getattr(settings, 'WEBSSO_IDP_RULES', {})
 
-        if self.idpid and not self.username:
             step1 = list(x for x in Federated_Account.entity_table.items()
                          if self.idpid in x[1])
             if len(step1) > 0:
@@ -78,20 +90,17 @@ class Federated_Account:
             else:
                 LOG.debug("No identity provider for %s" % self.idpid)
 
-        self.email = None
-        for m_item in ['mail', 'OIDC-email']:
+        for m_item in ['mail', 'OIDC-email', 'OIDC_CLAIM_email']:
             if m_item in request.META:
                 self.email = request.META[m_item].split(';')[0]
                 break
 
-        self.givenname = None
-        for gn_item in ['givenName', 'OIDC-given_name']:
+        for gn_item in ['givenName', 'OIDC-given_name', 'OIDC_CLAIM_given_name']:
             if gn_item in request.META:
                 self.givenname = request.META[gn_item]
                 break
 
-        self.sn = None
-        for sn_item in ['sn', 'OIDC-family_name']:
+        for sn_item in ['sn', 'OIDC-family_name', 'OIDC_CLAIM_family_name']:
             if sn_item in request.META:
                 self.sn = request.META[sn_item]
                 break
@@ -110,10 +119,11 @@ def get_logout_url(request, *args):
     if 'Shib-Identity-Provider' in request.META:
         return '/Shibboleth.sso/Logout?%s' % urlencode({ 'return' : tmpu })
 
-    if 'OIDC-iss' in request.META:
-        redir_path = getattr(settings, 'OIDC_REDIRECT_PATH', 
-                             request.META['SCRIPT_NAME'] + '/redirect-uri')
-        return '%s?%s' % (redir_path, urlencode({ 'logout' : tmpu }))
+    for idp_item in ['OIDC-iss', 'OIDC_CLAIM_iss']:
+        if idp_item in request.META:
+            redir_path = getattr(settings, 'OIDC_REDIRECT_PATH', 
+                                 request.META['SCRIPT_NAME'] + '/redirect-uri')
+            return '%s?%s' % (redir_path, urlencode({ 'logout' : tmpu }))
 
     return None
 
@@ -122,53 +132,4 @@ def postproc_logout(request, response):
     return response
 
 
-def checkFederationSetup(request):
-
-    if not getattr(settings, 'CHECK_FEDERATION_SETUP', False):
-        return
-
-    mapping_table = getattr(settings, 'WEBSSO_IDP_MAPPING', {})
-    entity_table = getattr(settings, 'WEBSSO_IDP_ENTITIES', {})
-    rule_table = getattr(settings, 'WEBSSO_IDP_RULES', {})
-    
-    try:
-        tmp_table = entity_table.copy()
-        for idp_item in keystone_api.identity_provider_list(request):
-            tmp_table.pop(idp_item.id, None)
-            LOG.debug("Found provider %s" % idp_item.id)
-
-        for idp_id in tmp_table:
-            keystone_api.identity_provider_create(request, idp_id, None, True, 
-                                                  tmp_table.get(idp_id, []))
-            LOG.debug("Created provider %s" % idp_id)
-    except:
-        LOG.error("Cannot setup identity providers", exc_info=True)
-    
-
-    try:
-        for map_item in keystone_api.mapping_list(request):
-            rule_table.pop(map_item.id, None)
-            LOG.debug("Found mapping %s" % map_item.id)
-
-        for map_id in rule_table:
-            keystone_api.mapping_create(request, map_id, rule_table.get(map_id, []))
-            LOG.debug("Created mapping %s" % map_id)
-    except:
-        LOG.error("Cannot setup rules", exc_info=True)
-
-    try:
-        for map_id in mapping_table:
-            idp_id, proto_id = mapping_table[map_id]
-            missing = True
-            for proto_item in keystone_api.protocol_list(request, idp_id):
-                if proto_item.mapping_id == map_id:
-                    LOG.debug("Found protocol %s" % map_id)
-                    missing = False
-                    break
-
-            if missing:
-                keystone_api.protocol_create(request, proto_id, idp_id, map_id)
-                LOG.debug("Found protocol %s %s" % (proto_id, map_id))
-    except:
-        LOG.error("Cannot setup protocols", exc_info=True)
 
